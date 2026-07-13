@@ -905,13 +905,11 @@ td.mono, th.mono{font-family:'JetBrains Mono',monospace}
       <div class="panel-h" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
         <h2 style="margin:0">🛡️ مصفوفة الأدوار والصلاحيات</h2>
         <div class="ctrl">
-          <input id="newRoleName" placeholder="اسم دور جديد" style="width:150px">
-          <button class="mini green" onclick="addRole()">➕ دور</button>
+          <button class="mini" onclick="loadPermMatrix()">🔄 تحديث</button>
           <button class="mini gold" onclick="savePermMatrix()">💾 حفظ المصفوفة</button>
-          <button class="mini" onclick="resetPermMatrix()">↺ الافتراضي</button>
         </div>
       </div>
-      <p style="color:var(--dim);font-size:11px;margin-bottom:14px">حدّد كل دور يقدر يوصل لأنهي صفحات وأنهي إجراءات. التغيير بيتطبّق على كل مستخدمي الدور بعد الحفظ.</p>
+      <p style="color:var(--dim);font-size:11px;margin-bottom:14px">لكل صفحة: <b>عرض</b> = يشوفها، <b>تعديل</b> = يقدر ينفّذ إجراءات فيها. المالك دائماً كامل الصلاحية. التغيير محفوظ على الخادم ويتطبّق على كل مستخدمي الدور فوراً بعد الحفظ.</p>
       <div class="perm-matrix" id="permMatrixWrap"></div>
     </div>
   </div>
@@ -1054,83 +1052,59 @@ function resetSupaConfig(){
 }
 
 /* =========================================================================
-   RBAC — roles, permission matrix, users, sessions (localStorage-backed).
+   RBAC — server-backed via Supabase panel_* RPCs.
+   Auth: panel_login/panel_check_session (token sessions).
+   Permissions: per-tab view/edit from panel_permissions_for_role.
+   Users: panel_users_list/create/toggle/set_role/reset_password.
+   Matrix: panel_permissions_matrix/panel_permission_update.
    ========================================================================= */
-const PERM_CATALOG = [
-  {cat:"الصفحات", items:[
-    ["tab:monitor","المراقبة"],["tab:smslive","SMS مباشر"],["tab:opensms","رسائل مفتوحة"],
-    ["tab:complaints","الشكاوى"],["tab:imagereview","مراجعة صور"],["tab:alldata","كل البيانات"],
-    ["tab:wallets","المحافظ"],["tab:mavenwallets","محافظ Maven"],["tab:walletflow","حركة المحافظ"],
-    ["tab:walletpools","مجمّعات المحافظ"],["tab:blacklist","القائمة السوداء"],["tab:merchants","قواعد الأتمتة"],
-    ["tab:payout","أتمتة الصرف"],["tab:abuseflags","مشتبهين"],["tab:tvscreen","شاشة العرض"],
-    ["tab:crmpage","CRM العملاء"],["tab:pendingqueue","قيد الموافقة"],["tab:settings","الإعدادات"],
-    ["tab:users","المستخدمون"],["tab:permissions","مصفوفة الصلاحيات"],
-  ]},
-  {cat:"الإجراءات", items:[
-    ["act:automation","تشغيل/إيقاف الأتمتة والحد"],["act:approve","قبول/رفض معاملة"],
-    ["act:edit","تعديل حالة/تعيين رسالة"],["act:blacklist","حظر/إلغاء حظر"],
-    ["act:wallet_switch","استبدال/تبديل محافظ"],["act:config","تعديل إعدادات Maven"],
-    ["act:manage_users","إدارة المستخدمين"],["act:manage_perms","تعديل مصفوفة الصلاحيات"],
-  ]},
-];
-const ALL_PERM_KEYS = PERM_CATALOG.flatMap(c=>c.items.map(i=>i[0]));
+const RBAC_TABS = ["monitor","smslive","opensms","complaints","imagereview","alldata",
+  "wallets","mavenwallets","walletflow","walletpools","blacklist","merchants",
+  "payout","abuseflags","tvscreen","crmpage","pendingqueue","settings"];
+const TAB_LABELS = {monitor:"المراقبة",smslive:"SMS مباشر",opensms:"رسائل مفتوحة",complaints:"الشكاوى",
+  imagereview:"مراجعة صور",alldata:"كل البيانات",wallets:"المحافظ",mavenwallets:"محافظ Maven",
+  walletflow:"حركة المحافظ",walletpools:"مجمّعات المحافظ",blacklist:"القائمة السوداء",merchants:"قواعد الأتمتة",
+  payout:"أتمتة الصرف",abuseflags:"مشتبهين",tvscreen:"شاشة العرض",crmpage:"CRM العملاء",
+  pendingqueue:"قيد الموافقة",settings:"الإعدادات"};
+const ROLE_LABELS = {owner:"المالك",admin:"مدير",operator:"مشغّل",viewer:"مشاهد"};
+function roleLabel(r){ return ROLE_LABELS[r] || r; }
 
-function defaultRoles(){
-  const all = () => Object.fromEntries(ALL_PERM_KEYS.map(k=>[k,true]));
-  const none = () => Object.fromEntries(ALL_PERM_KEYS.map(k=>[k,false]));
-  const owner = all();
-  const admin = all(); admin["tab:permissions"]=false; admin["act:manage_perms"]=false;
-  const operator = none();
-  ["tab:monitor","tab:smslive","tab:opensms","tab:complaints","tab:imagereview","tab:alldata",
-   "tab:wallets","tab:mavenwallets","tab:pendingqueue","tab:tvscreen","tab:crmpage",
-   "act:approve","act:edit","act:blacklist"].forEach(k=>operator[k]=true);
-  const viewer = none();
-  ["tab:monitor","tab:smslive","tab:opensms","tab:alldata","tab:walletflow","tab:tvscreen"].forEach(k=>viewer[k]=true);
-  return {owner, admin, operator, viewer};
-}
-function loadRoles(){
-  try{ const r=JSON.parse(localStorage.getItem("ot_rbac_roles")); if(r && Object.keys(r).length) return r; }catch(e){}
-  const d=defaultRoles(); localStorage.setItem("ot_rbac_roles", JSON.stringify(d)); return d;
-}
-function saveRoles(r){ localStorage.setItem("ot_rbac_roles", JSON.stringify(r)); }
-let ROLES = loadRoles();
-
-async function sha256(str){
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
-  return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,"0")).join("");
-}
-function loadUsersStore(){ try{ return JSON.parse(localStorage.getItem("ot_rbac_users"))||[]; }catch(e){ return []; } }
-function saveUsersStore(u){ localStorage.setItem("ot_rbac_users", JSON.stringify(u)); }
-async function ensureSeedUser(){
-  let u = loadUsersStore();
-  if(!u.length){
-    u = [{u:"mina", name:"مينا", role:"owner", hash:await sha256("mina123"), active:true, created:new Date().toISOString(), last:null}];
-    saveUsersStore(u);
-    window._seededDefault = true;
-  }
-}
-let SESSION = null;
+let SESSION = null;           // {token, username, display_name, role}
+let PERMS = {};               // { tab_key: {view, edit} }  (owner => all true)
 try{ SESSION = JSON.parse(localStorage.getItem("ot_session")); }catch(e){}
-let PERMS = new Set();
 
-function computePerms(){
-  PERMS = new Set();
+function isOwner(){ return SESSION && SESSION.role === "owner"; }
+function isAdminRole(){ return SESSION && (SESSION.role === "owner" || SESSION.role === "admin"); }
+function canView(tab){ if(isOwner()) return true; return !!(PERMS[tab] && PERMS[tab].view); }
+function canEdit(tab){ if(isOwner()) return true; return !!(PERMS[tab] && PERMS[tab].edit); }
+// Any-of edit — used by actions that live across several operational tabs.
+function canEditAny(tabs){ if(isOwner()) return true; return tabs.some(t=>canEdit(t)); }
+function requireEdit(tab){ if(canEdit(tab)) return true; toast("🚫 لا تملك صلاحية التعديل على "+(TAB_LABELS[tab]||tab)); return false; }
+function requireEditAny(tabs, label){ if(canEditAny(tabs)) return true; toast("🚫 لا تملك صلاحية لهذا الإجراء"+(label?" ("+label+")":"")); return false; }
+function requireAdmin(){ if(isAdminRole()) return true; toast("🚫 إدارة المستخدمين للمالك/المدير فقط"); return false; }
+function requireOwner(){ if(isOwner()) return true; toast("🚫 تعديل مصفوفة الصلاحيات للمالك فقط"); return false; }
+
+async function loadPermsForRole(){
+  PERMS = {};
   if(!SESSION) return;
-  const roleMap = ROLES[SESSION.role] || {};
-  ALL_PERM_KEYS.forEach(k=>{ if(roleMap[k]) PERMS.add(k); });
+  if(SESSION.role === "owner"){ RBAC_TABS.forEach(t=>PERMS[t]={view:true,edit:true}); return; }
+  const p = await rpc("panel_permissions_for_role", {p_role: SESSION.role});
+  PERMS = p || {};
 }
-function can(key){ return PERMS.has(key); }
-function requirePerm(key){ if(can(key)) return true; toast("🚫 لا تملك صلاحية لهذا الإجراء"); return false; }
 
 function applyPermissions(){
   document.querySelectorAll(".tab[data-perm]").forEach(t=>{
-    t.classList.toggle("locked", !can(t.dataset.perm));
+    const key = t.dataset.perm; // "tab:<x>"
+    let ok;
+    if(key === "tab:users") ok = isAdminRole();
+    else if(key === "tab:permissions") ok = isOwner();
+    else ok = canView(key.slice(4));
+    t.classList.toggle("locked", !ok);
   });
-  document.querySelectorAll("[data-perm^='act:']").forEach(el=>{
-    if(el.classList.contains("tab")) return;
-    el.style.display = can(el.dataset.perm) ? "" : "none";
-  });
-  // if current active tab got locked, jump to first allowed tab
+  // quick-control automation panel needs edit on the monitor tab
+  const autoPanel = document.querySelector('[data-perm="act:automation"]');
+  if(autoPanel) autoPanel.style.display = canEdit("monitor") ? "" : "none";
+  // if the active tab is now hidden, jump to the first allowed one
   const active = document.querySelector(".tab.active");
   if(active && active.classList.contains("locked")){
     const first = document.querySelector(".tab[data-perm]:not(.locked)");
@@ -1141,168 +1115,153 @@ function applyPermissions(){
 /* ---- gates flow ---- */
 function showLoginGate(){
   document.getElementById("loginGate").classList.remove("hide");
-  const hint = document.getElementById("loginHint");
-  if(window._seededDefault) hint.textContent = "أول تشغيل — الحساب الافتراضي: mina / mina123 (غيّره فوراً من صفحة المستخدمين).";
+  document.getElementById("loginHint").textContent = "";
   document.getElementById("loginUser").focus();
 }
 async function doLogin(){
   const u = document.getElementById("loginUser").value.trim();
   const p = document.getElementById("loginPass").value;
   const err = document.getElementById("loginErr");
-  err.textContent="";
-  const users = loadUsersStore();
-  const rec = users.find(x=>x.u.toLowerCase()===u.toLowerCase());
-  if(!rec || !rec.active){ err.textContent="مستخدم غير موجود أو موقوف"; return; }
-  const h = await sha256(p);
-  if(h !== rec.hash){ err.textContent="كلمة المرور غير صحيحة"; return; }
-  rec.last = new Date().toISOString(); saveUsersStore(users);
-  SESSION = {u:rec.u, name:rec.name, role:rec.role};
+  err.textContent = "";
+  if(!u || !p){ err.textContent = "اكتب اسم المستخدم وكلمة المرور"; return; }
+  const r = await rpc("panel_login", {p_username: u, p_password: p});
+  if(!r){ err.textContent = "تعذّر الاتصال بالخادم — راجع إعدادات Supabase"; return; }
+  if(!r.ok){ err.textContent = r.error || "بيانات الدخول غير صحيحة"; return; }
+  SESSION = {token: r.token, username: r.username, display_name: r.display_name, role: r.role};
   localStorage.setItem("ot_session", JSON.stringify(SESSION));
-  enterApp();
+  await enterApp();
 }
 function doLogout(){
-  localStorage.removeItem("ot_session"); SESSION=null;
-  document.getElementById("appShell").style.display="none";
-  document.getElementById("loginPass").value="";
+  localStorage.removeItem("ot_session"); SESSION = null; PERMS = {};
+  document.getElementById("appShell").style.display = "none";
+  document.getElementById("loginPass").value = "";
   showLoginGate();
 }
-function roleLabel(r){ return ({owner:"المالك",admin:"مدير",operator:"مشغّل",viewer:"مشاهد"})[r] || r; }
-function enterApp(){
-  computePerms();
+async function enterApp(){
+  await loadPermsForRole();
   document.getElementById("loginGate").classList.add("hide");
   document.getElementById("setupGate").classList.add("hide");
-  document.getElementById("appShell").style.display="flex";
-  document.getElementById("opName").textContent = SESSION.name || SESSION.u;
+  document.getElementById("appShell").style.display = "flex";
+  const name = SESSION.display_name || SESSION.username;
+  document.getElementById("opName").textContent = name;
   document.getElementById("opRole").textContent = "مشغّل النظام · " + roleLabel(SESSION.role);
-  document.getElementById("opAvatar").textContent = (SESSION.name||SESSION.u||"?").trim().charAt(0);
+  document.getElementById("opAvatar").textContent = (name || "?").trim().charAt(0);
   applyPermissions();
-  if(!window._appBooted){ window._appBooted=true; bootApp(); }
+  if(!window._appBooted){ window._appBooted = true; bootApp(); }
 }
 
 /* ---- users page ---- */
 function refreshRoleSelect(){
   const sel = document.getElementById("nuRole");
-  if(sel) sel.innerHTML = Object.keys(ROLES).map(r=>`<option value="${r}">${roleLabel(r)}</option>`).join("");
+  if(sel) sel.innerHTML = Object.keys(ROLE_LABELS).map(r=>`<option value="${r}">${roleLabel(r)}</option>`).join("");
 }
 async function createUser(){
-  if(!requirePerm("act:manage_users")) return;
+  if(!requireAdmin()) return;
   const name = document.getElementById("nuName").value.trim();
   const u = document.getElementById("nuUser").value.trim();
   const p = document.getElementById("nuPass").value;
   const role = document.getElementById("nuRole").value;
   if(!name || !u || !p){ toast("املأ الاسم واسم المستخدم وكلمة المرور"); return; }
   if(!/^[A-Za-z0-9._-]{3,}$/.test(u)){ toast("اسم المستخدم: حروف/أرقام إنجليزية، 3 أحرف على الأقل"); return; }
-  const users = loadUsersStore();
-  if(users.some(x=>x.u.toLowerCase()===u.toLowerCase())){ toast("اسم المستخدم موجود بالفعل"); return; }
-  users.push({u, name, role, hash:await sha256(p), active:true, created:new Date().toISOString(), last:null});
-  saveUsersStore(users);
+  const r = await rpc("panel_user_create", {p_username:u, p_password:p, p_display_name:name, p_role:role});
+  if(!r || !r.ok){ toast("❌ " + (r?.error || "فشل إنشاء المستخدم")); return; }
   document.getElementById("nuName").value=""; document.getElementById("nuUser").value=""; document.getElementById("nuPass").value="";
-  toast("✅ اتعمل المستخدم "+u);
+  toast("✅ اتعمل المستخدم " + u);
   loadUsers();
 }
-function loadUsers(){
+async function loadUsers(){
   refreshRoleSelect();
-  const users = loadUsersStore();
+  const users = await rpc("panel_users_list") || [];
   document.getElementById("usersCount").textContent = users.length;
-  const canManage = can("act:manage_users");
-  document.getElementById("usersBody").innerHTML = users.length ? users.map((x,i)=>{
+  const canManage = isAdminRole();
+  document.getElementById("usersBody").innerHTML = users.length ? users.map(x=>{
     const roleSel = canManage
-      ? `<select onchange="changeUserRole(${i}, this.value)" style="padding:4px 8px">${Object.keys(ROLES).map(r=>`<option value="${r}" ${r===x.role?'selected':''}>${roleLabel(r)}</option>`).join("")}</select>`
+      ? `<select onchange="changeUserRole('${x.id}', this.value)" style="padding:4px 8px">${Object.keys(ROLE_LABELS).map(r=>`<option value="${r}" ${r===x.role?'selected':''}>${roleLabel(r)}</option>`).join("")}</select>`
       : `<span class="role-chip">${roleLabel(x.role)}</span>`;
     const st = x.active ? '<span class="pill g">نشط</span>' : '<span class="pill r">موقوف</span>';
-    const last = x.last ? new Date(x.last).toLocaleString('ar-EG',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
-    const created = x.created ? new Date(x.created).toLocaleDateString('ar-EG') : '—';
-    const isSelf = SESSION && SESSION.u===x.u;
+    const last = x.last_login_at ? new Date(x.last_login_at).toLocaleString('ar-EG',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
+    const isSelf = SESSION && SESSION.username === x.username;
     const actions = canManage ? `
-      <button class="mini" onclick="resetUserPass(${i})">🔑 كلمة مرور</button>
-      <button class="mini ${x.active?'red':'green'}" onclick="toggleUserActive(${i})" ${isSelf?'disabled title="مش هتقدر توقف نفسك"':''}>${x.active?'إيقاف':'تفعيل'}</button>
-      <button class="mini red" onclick="deleteUser(${i})" ${isSelf?'disabled title="مش هتقدر تحذف نفسك"':''}>🗑️</button>` : '—';
-    return `<tr><td class="mono" style="font-weight:700">${x.u}${isSelf?' <span class="pill">أنت</span>':''}</td><td>${x.name||'—'}</td><td>${roleSel}</td><td>${st}</td><td style="color:var(--dim);font-size:11px">${last}</td><td style="color:var(--dim);font-size:11px">${created}</td><td style="display:flex;gap:4px;flex-wrap:wrap">${actions}</td></tr>`;
+      <button class="mini" onclick="resetUserPass('${x.id}','${x.username}')">🔑 كلمة مرور</button>
+      <button class="mini ${x.active?'red':'green'}" onclick="toggleUserActive('${x.id}',${!x.active})" ${isSelf?'disabled title="مش هتقدر توقف نفسك"':''}>${x.active?'إيقاف':'تفعيل'}</button>` : '—';
+    return `<tr><td class="mono" style="font-weight:700">${x.username}${isSelf?' <span class="pill">أنت</span>':''}</td><td>${x.display_name||'—'}</td><td>${roleSel}</td><td>${st}</td><td style="color:var(--dim);font-size:11px">${last}</td><td style="color:var(--dim);font-size:11px">—</td><td style="display:flex;gap:4px;flex-wrap:wrap">${actions}</td></tr>`;
   }).join("") : '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:20px">لا يوجد مستخدمون</td></tr>';
 }
-function changeUserRole(i, role){
-  if(!requirePerm("act:manage_users")) return;
-  const users = loadUsersStore(); if(!users[i]) return;
-  users[i].role = role; saveUsersStore(users);
-  toast("اتغيّر دور "+users[i].u+" إلى "+roleLabel(role));
-  if(SESSION && SESSION.u===users[i].u){ SESSION.role=role; localStorage.setItem("ot_session",JSON.stringify(SESSION)); computePerms(); applyPermissions(); }
+async function changeUserRole(id, role){
+  if(!requireAdmin()) return;
+  const r = await rpc("panel_user_set_role", {p_id:id, p_role:role});
+  if(!r || !r.ok){ toast("❌ فشل تغيير الدور"); loadUsers(); return; }
+  toast("اتغيّر الدور إلى " + roleLabel(role));
+  if(SESSION && SESSION.username && r.id){
+    // if we changed our own role, refresh perms live
+    const me = (await rpc("panel_users_list")||[]).find(u=>u.username===SESSION.username);
+    if(me){ SESSION.role = me.role; localStorage.setItem("ot_session",JSON.stringify(SESSION)); await loadPermsForRole(); applyPermissions(); }
+  }
 }
-async function resetUserPass(i){
-  if(!requirePerm("act:manage_users")) return;
-  const users = loadUsersStore(); if(!users[i]) return;
-  const np = prompt("كلمة مرور جديدة لـ "+users[i].u+":"); if(!np) return;
-  users[i].hash = await sha256(np); saveUsersStore(users); toast("اتغيّرت كلمة المرور");
+async function resetUserPass(id, username){
+  if(!requireAdmin()) return;
+  const np = prompt("كلمة مرور جديدة لـ " + username + ":"); if(!np) return;
+  const r = await rpc("panel_user_reset_password", {p_id:id, p_password:np});
+  toast(r && r.ok ? "اتغيّرت كلمة المرور" : "❌ فشل");
 }
-function toggleUserActive(i){
-  if(!requirePerm("act:manage_users")) return;
-  const users = loadUsersStore(); if(!users[i]) return;
-  if(SESSION && SESSION.u===users[i].u){ toast("مش هتقدر توقف نفسك"); return; }
-  users[i].active = !users[i].active; saveUsersStore(users); loadUsers();
-}
-function deleteUser(i){
-  if(!requirePerm("act:manage_users")) return;
-  const users = loadUsersStore(); if(!users[i]) return;
-  if(SESSION && SESSION.u===users[i].u){ toast("مش هتقدر تحذف نفسك"); return; }
-  if(!confirm("حذف المستخدم "+users[i].u+"؟")) return;
-  users.splice(i,1); saveUsersStore(users); loadUsers();
+async function toggleUserActive(id, active){
+  if(!requireAdmin()) return;
+  const users = await rpc("panel_users_list") || [];
+  const target = users.find(u=>u.id===id);
+  if(target && SESSION && target.username===SESSION.username && !active){ toast("مش هتقدر توقف نفسك"); return; }
+  const r = await rpc("panel_user_toggle", {p_id:id, p_active:active});
+  toast(r && r.ok ? "تم" : "❌ فشل");
+  loadUsers();
 }
 
 /* ---- permission matrix page ---- */
-function loadPermMatrix(){
-  const roleNames = Object.keys(ROLES);
-  const canEdit = can("act:manage_perms");
-  let html = `<table><thead><tr><th>الصلاحية</th>${roleNames.map(r=>`<th>${roleLabel(r)}${!["owner","admin","operator","viewer"].includes(r)?` <span style="cursor:pointer;color:var(--coral)" onclick="deleteRole('${r}')" title="حذف الدور">✖</span>`:''}</th>`).join("")}</tr></thead><tbody>`;
-  PERM_CATALOG.forEach(group=>{
-    html += `<tr class="perm-cat"><td>${group.cat}</td>${roleNames.map(()=>'<td></td>').join("")}</tr>`;
-    group.items.forEach(([k,label])=>{
-      html += `<tr><td style="text-align:right">${label}</td>${roleNames.map(r=>{
-        const checked = ROLES[r] && ROLES[r][k] ? 'checked' : '';
-        const lock = (r==='owner') ? 'disabled title="المالك دايماً كامل الصلاحية"' : (canEdit?'':'disabled');
-        return `<td><input type="checkbox" data-role="${r}" data-perm="${k}" ${checked} ${lock}></td>`;
-      }).join("")}</tr>`;
+async function loadPermMatrix(){
+  const canEditMatrix = isOwner();
+  const matrix = await rpc("panel_permissions_matrix") || []; // [{tab_key, roles:{role:{view,edit}}}]
+  const roleCols = ["admin","operator","viewer"];
+  let html = `<table><thead><tr><th>الصفحة</th>
+    <th>${roleLabel('owner')}</th>
+    ${roleCols.map(r=>`<th colspan="2">${roleLabel(r)}</th>`).join("")}</tr>
+    <tr><th></th><th style="font-size:9px">كامل</th>
+    ${roleCols.map(()=>`<th style="font-size:9px">عرض</th><th style="font-size:9px">تعديل</th>`).join("")}</tr></thead><tbody>`;
+  matrix.forEach(row=>{
+    const tab = row.tab_key;
+    html += `<tr><td style="text-align:right">${TAB_LABELS[tab]||tab}</td>
+      <td><input type="checkbox" checked disabled title="المالك دائماً كامل الصلاحية"></td>`;
+    roleCols.forEach(r=>{
+      const rp = (row.roles && row.roles[r]) || {view:false, edit:false};
+      const lock = canEditMatrix ? "" : "disabled";
+      html += `<td><input type="checkbox" data-role="${r}" data-tab="${tab}" data-kind="view" ${rp.view?'checked':''} ${lock}></td>
+               <td><input type="checkbox" data-role="${r}" data-tab="${tab}" data-kind="edit" ${rp.edit?'checked':''} ${lock}></td>`;
     });
+    html += `</tr>`;
   });
   html += `</tbody></table>`;
   document.getElementById("permMatrixWrap").innerHTML = html;
 }
-function savePermMatrix(){
-  if(!requirePerm("act:manage_perms")) return;
-  const next = {};
-  Object.keys(ROLES).forEach(r=> next[r]=Object.fromEntries(ALL_PERM_KEYS.map(k=>[k,false])));
-  ALL_PERM_KEYS.forEach(k=>{ if(next.owner) next.owner[k]=true; });
-  document.querySelectorAll("#permMatrixWrap input[type=checkbox]").forEach(cb=>{
-    if(next[cb.dataset.role]) next[cb.dataset.role][cb.dataset.perm] = cb.checked;
+async function savePermMatrix(){
+  if(!requireOwner()) return;
+  // gather per (role,tab): view/edit
+  const cells = {};
+  document.querySelectorAll("#permMatrixWrap input[type=checkbox][data-role]").forEach(cb=>{
+    const k = cb.dataset.role + "|" + cb.dataset.tab;
+    cells[k] = cells[k] || {role:cb.dataset.role, tab:cb.dataset.tab, view:false, edit:false};
+    cells[k][cb.dataset.kind] = cb.checked;
   });
-  Object.keys(next.owner||{}).forEach(k=> next.owner[k]=true);
-  ROLES = next; saveRoles(ROLES);
-  toast("💾 اتحفظت المصفوفة");
-  if(SESSION){ computePerms(); applyPermissions(); }
+  toast("جارٍ حفظ المصفوفة...");
+  let ok = 0, fail = 0;
+  for(const k in cells){
+    const c = cells[k];
+    const r = await rpc("panel_permission_update", {p_role:c.role, p_tab_key:c.tab, p_can_view:(c.edit?true:c.view), p_can_edit:c.edit});
+    if(r && r.ok) ok++; else fail++;
+  }
+  toast(`💾 اتحفظت المصفوفة (${ok})${fail?` — فشل ${fail}`:''}`);
+  if(SESSION && SESSION.role!=="owner"){ await loadPermsForRole(); applyPermissions(); }
   loadPermMatrix();
 }
-function resetPermMatrix(){
-  if(!requirePerm("act:manage_perms")) return;
-  if(!confirm("رجوع للمصفوفة الافتراضية؟ هيمسح أي أدوار مخصصة.")) return;
-  ROLES = defaultRoles(); saveRoles(ROLES); loadPermMatrix();
-  if(SESSION){ computePerms(); applyPermissions(); }
-}
-function addRole(){
-  if(!requirePerm("act:manage_perms")) return;
-  const name = document.getElementById("newRoleName").value.trim();
-  if(!name){ toast("اكتب اسم الدور"); return; }
-  const key = name.toLowerCase().replace(/\s+/g,"_");
-  if(ROLES[key]){ toast("الدور موجود"); return; }
-  ROLES[key] = Object.fromEntries(ALL_PERM_KEYS.map(k=>[k,false]));
-  saveRoles(ROLES);
-  document.getElementById("newRoleName").value="";
-  loadPermMatrix(); refreshRoleSelect();
-}
-function deleteRole(r){
-  if(!requirePerm("act:manage_perms")) return;
-  if(["owner","admin","operator","viewer"].includes(r)){ toast("مش هتقدر تحذف دور أساسي"); return; }
-  if(loadUsersStore().some(u=>u.role===r)){ toast("فيه مستخدمين على الدور ده — غيّرهم الأول"); return; }
-  if(!confirm("حذف الدور "+r+"؟")) return;
-  delete ROLES[r]; saveRoles(ROLES); loadPermMatrix(); refreshRoleSelect();
-}
+function resetPermMatrix(){ toast("المصفوفة مخزّنة على الخادم — عدّلها يدوياً واحفظ"); loadPermMatrix(); }
+function addRole(){ toast("الأدوار ثابتة على الخادم (owner/admin/operator/viewer)"); }
+function deleteRole(){ toast("الأدوار ثابتة على الخادم"); }
 
 /* ===================== ORIGINAL APP LOGIC (uses SUPA/KEY/H from config above) ===================== */
 function toast(m){const t=document.getElementById("toast");t.textContent=m;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2500)}
@@ -1547,10 +1506,10 @@ async function editTx(tx){
   }
   setTimeout(()=>{loadStats();refreshTxView()},2500);
 }
-document.getElementById("btnOn").onclick=async()=>{if(!requirePerm("act:automation"))return;await rpc("dashboard_toggle_automation",{p_on:true});toast("تم التشغيل");loadStats()};
-document.getElementById("btnOff").onclick=async()=>{if(!requirePerm("act:automation"))return;await rpc("dashboard_toggle_automation",{p_on:false});toast("⏸️ تم إيقاف الأتمتة");loadStats()};
-document.getElementById("btnLimit").onclick=async()=>{if(!requirePerm("act:automation"))return;const v=+document.getElementById("limitInput").value;if(v>0){await rpc("dashboard_set_limit",{p_limit:v});toast("تم");loadStats()}};
-document.getElementById("btnRun").onclick=async()=>{if(!requirePerm("act:automation"))return;await fetch(`${SUPA}/functions/v1/maven-http-worker`,{method:"POST",headers:H,body:JSON.stringify({limit:40})});toast("جارٍ التنفيذ");setTimeout(loadStats,3000)};
+document.getElementById("btnOn").onclick=async()=>{if(!requireEdit("monitor"))return;await rpc("dashboard_toggle_automation",{p_on:true});toast("تم التشغيل");loadStats()};
+document.getElementById("btnOff").onclick=async()=>{if(!requireEdit("monitor"))return;await rpc("dashboard_toggle_automation",{p_on:false});toast("⏸️ تم إيقاف الأتمتة");loadStats()};
+document.getElementById("btnLimit").onclick=async()=>{if(!requireEdit("monitor"))return;const v=+document.getElementById("limitInput").value;if(v>0){await rpc("dashboard_set_limit",{p_limit:v});toast("تم");loadStats()}};
+document.getElementById("btnRun").onclick=async()=>{if(!requireEdit("monitor"))return;await fetch(`${SUPA}/functions/v1/maven-http-worker`,{method:"POST",headers:H,body:JSON.stringify({limit:40})});toast("جارٍ التنفيذ");setTimeout(loadStats,3000)};
 
 // WALLETS
 async function loadPendingQueue(){
@@ -2863,22 +2822,35 @@ if(localStorage.getItem("ot_sidebar_collapsed") === "1"){
   document.getElementById("sidebarEl")?.classList.add("collapsed");
 }
 
-/* ===== permission guards on sensitive actions (client-side enforcement) ===== */
+/* ===== permission guards on sensitive actions (mapped to per-tab edit rights) ===== */
 (function installGuards(){
-  const wrap = (name, cap) => {
+  // wrap(fnName, guardFn) — guardFn returns true if allowed
+  const wrap = (name, guard) => {
     const orig = window[name];
     if(typeof orig !== "function") return;
-    window[name] = function(...a){ if(!requirePerm(cap)) return; return orig.apply(this, a); };
+    window[name] = function(...a){ if(!guard()) return; return orig.apply(this, a); };
   };
-  [["act","act:approve"],["confirmInvestigateApproval","act:approve"],["approveComplaint","act:approve"],
-   ["declineComplaint","act:approve"],["pickSmsForTx","act:approve"],["linkOcrSmsToTx","act:approve"],
-   ["confirmImageMatch","act:approve"],["rejectImageMatch","act:approve"],
-   ["editTx","act:edit"],["assignBankId","act:edit"],
-   ["addBlacklist","act:blacklist"],["addLocBlacklist","act:blacklist"],["promoteToBlacklist","act:blacklist"],
-   ["mavenReplaceNumber","act:wallet_switch"],["execSwitch","act:wallet_switch"],["confirmManualReplace","act:wallet_switch"],
-   ["addPool","act:wallet_switch"],["addToPool","act:wallet_switch"],["replaceWallet","act:wallet_switch"],["addSim","act:wallet_switch"],
-   ["saveConfig","act:config"],["saveAutomationStrategies","act:config"]
-  ].forEach(([n,c])=>wrap(n,c));
+  const OPS = ["monitor","pendingqueue","complaints","imagereview"]; // approve/decline live across these
+  // approve / decline / manual-match
+  ["act","confirmInvestigateApproval","approveComplaint","declineComplaint","pickSmsForTx","linkOcrSmsToTx"]
+    .forEach(n=>wrap(n, ()=>requireEditAny(OPS)));
+  // image-review confirm/reject
+  ["confirmImageMatch","rejectImageMatch"].forEach(n=>wrap(n, ()=>requireEdit("imagereview")));
+  // edit status
+  wrap("editTx", ()=>requireEditAny(OPS));
+  // maven wallets: bank id + live replace + switch + pool add
+  ["assignBankId","mavenReplaceNumber","execSwitch","addPool"].forEach(n=>wrap(n, ()=>requireEdit("mavenwallets")));
+  // blacklist
+  ["addBlacklist","addLocBlacklist","promoteToBlacklist"].forEach(n=>wrap(n, ()=>requireEdit("blacklist")));
+  // wallet pools / flow
+  ["confirmManualReplace","addToPool"].forEach(n=>wrap(n, ()=>requireEdit("walletpools")));
+  ["replaceWallet","addSim"].forEach(n=>wrap(n, ()=>requireEdit("walletflow")));
+  // config + automation rules
+  wrap("saveConfig", ()=>requireEdit("settings"));
+  ["saveAutomationStrategies","toggleRule","deleteRule"].forEach(n=>wrap(n, ()=>requireEdit("merchants")));
+  // payout + abuse
+  ["syncPayoutRecipients","flagPayoutRecipient"].forEach(n=>wrap(n, ()=>requireEdit("payout")));
+  wrap("rescanAbuse", ()=>requireEdit("abuseflags"));
 })();
 
 /* ===== app boot (runs once, after successful login) ===== */
@@ -2889,24 +2861,22 @@ function bootApp(){
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
 }
 
-/* ===== auth init ===== */
-ensureSeedUser().then(()=>{
-  if(!SUPA || !KEY){
-    document.getElementById("setupGate").classList.remove("hide");
-    return;
-  }
+/* ===== auth init — validate token session against the server ===== */
+(async function authInit(){
+  if(!SUPA || !KEY){ document.getElementById("setupGate").classList.remove("hide"); return; }
   document.getElementById("setupGate").classList.add("hide");
-  const users = loadUsersStore();
-  if(SESSION && users.some(u=>u.u===SESSION.u && u.active)){
-    // keep role fresh from store
-    const rec = users.find(u=>u.u===SESSION.u); SESSION.role = rec.role; SESSION.name = rec.name;
-    localStorage.setItem("ot_session", JSON.stringify(SESSION));
-    enterApp();
-  } else {
-    SESSION = null; localStorage.removeItem("ot_session");
-    showLoginGate();
+  if(SESSION && SESSION.token){
+    const chk = await rpc("panel_check_session", {p_token: SESSION.token});
+    if(chk && chk.ok){
+      SESSION.username = chk.username; SESSION.display_name = chk.display_name; SESSION.role = chk.role;
+      localStorage.setItem("ot_session", JSON.stringify(SESSION));
+      await enterApp();
+      return;
+    }
   }
-});
+  SESSION = null; localStorage.removeItem("ot_session");
+  showLoginGate();
+})();
 </script>
 </body>
 </html>
